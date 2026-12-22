@@ -19,7 +19,18 @@ class Csrf
         $tokenId = null;
 
         if (empty($_SESSION[self::TOKEN_NAME])) {
-            $_SESSION[self::TOKEN_NAME] = bin2hex(openssl_random_pseudo_bytes(32));
+            if (function_exists('random_bytes')) {
+                $bytes = random_bytes(32);
+            } elseif (function_exists('openssl_random_pseudo_bytes')) {
+                $strong = false;
+                $bytes = openssl_random_pseudo_bytes(32, $strong);
+                if ($bytes === false || $strong !== true) {
+                    throw new \RuntimeException('Unable to generate a cryptographically secure CSRF token.');
+                }
+            } else {
+                throw new \RuntimeException('No cryptographically secure random generator is available.');
+            }
+            $_SESSION[self::TOKEN_NAME] = bin2hex($bytes);
         }
         $tokenId = $_SESSION[self::TOKEN_NAME];
         return $tokenId;
@@ -40,7 +51,10 @@ class Csrf
     {
         $isValid = false;
         if (array_key_exists(self::TOKEN_NAME, $_POST) && array_key_exists(self::TOKEN_NAME, $_SESSION)) {
-            if (!empty($_SESSION[self::TOKEN_NAME]) && $_POST[self::TOKEN_NAME] === $_SESSION[self::TOKEN_NAME]) {
+            $sessionToken = $_SESSION[self::TOKEN_NAME];
+            $postToken = $_POST[self::TOKEN_NAME];
+            if (is_string($sessionToken) && $sessionToken !== ''
+                && is_string($postToken) && hash_equals($sessionToken, $postToken)) {
                 $isValid = true;
             }
         }
