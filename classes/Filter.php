@@ -130,27 +130,44 @@ class Filter
         $previousErrorState = libxml_use_internal_errors(true);
         $wrapperId = '__etl_help_root__';
         $dom->loadHTML(
-            '<?xml encoding="utf-8" ?><div id="' . $wrapperId . '">' . $text . '</div>',
+            '<?xml encoding="utf-8" ?><html><body><div id="' . $wrapperId . '">' . $text . '</div></body></html>',
             LIBXML_HTML_NOIMPLIED | LIBXML_HTML_NODEFDTD
         );
         libxml_clear_errors();
         libxml_use_internal_errors($previousErrorState);
 
+        $body = $dom->getElementsByTagName('body')->item(0);
+        if ($body === null) {
+            return '';
+        }
+
+        // Move any sibling nodes emitted after an unmatched closing </div> back into the wrapper.
         $root = null;
-        foreach ($dom->childNodes as $child) {
+        foreach ($body->childNodes as $child) {
             if ($child->nodeType === XML_ELEMENT_NODE && $child->getAttribute('id') === $wrapperId) {
                 $root = $child;
                 break;
             }
         }
         if ($root === null) {
-            return '';
+            $target = $body;
+        } else {
+            $siblings = [];
+            foreach ($body->childNodes as $child) {
+                if ($child !== $root) {
+                    $siblings[] = $child;
+                }
+            }
+            foreach ($siblings as $sibling) {
+                $root->appendChild($sibling);
+            }
+            $target = $root;
         }
 
-        self::sanitizeHelpNode($root, true);
+        self::sanitizeHelpNode($target, true);
 
         $output = '';
-        foreach ($root->childNodes as $child) {
+        foreach ($target->childNodes as $child) {
             $output .= $dom->saveHTML($child);
         }
         return $output;

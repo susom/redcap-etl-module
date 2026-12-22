@@ -65,4 +65,44 @@ class FilterTest extends TestCase
 
         $this->assertEquals($expectedPost, $filteredPost, 'Array test');
     }
+
+    public function testSanitizeHelpStripsEventHandlersAndDangerousTags()
+    {
+        $input = '<p onclick="alert(1)" style="color:red">Hello <b onmouseover=alert(2)>world</b></p>'
+            . '<script>alert(3)</script><style>body{display:none}</style>'
+            . '<iframe src="https://evil.example">x</iframe><svg onload="alert(4)"></svg>'
+            . '<object data="x"></object><embed src="x"><math><mtext>x</mtext></math>';
+        $this->assertEquals('<p>Hello <b>world</b></p>', Filter::sanitizeHelp($input));
+    }
+
+    public function testSanitizeHelpAllowsSafeMarkupAndValidLinks()
+    {
+        $input = '<ul><li class="x">Item</li></ul>'
+            . '<a onclick="evil()" href="https://example.com/path?a=1">https</a> '
+            . '<a href="http://example.org" target="_blank">http</a> '
+            . '<a href="javascript:alert(1)">js</a> '
+            . '<a href="data:text/html,<script>alert(1)</script>">data</a>';
+        $expected = '<ul><li>Item</li></ul>'
+            . '<a href="https://example.com/path?a=1">https</a> '
+            . '<a href="http://example.org">http</a> '
+            . '<a>js</a> '
+            . '<a>data</a>';
+        $this->assertEquals($expected, Filter::sanitizeHelp($input));
+    }
+
+    public function testSanitizeHelpUnwrapsDisallowedContainersAndPreservesUtf8()
+    {
+        $input = '<div><span>Café — naïve</span></div>';
+        $this->assertEquals('Café — naïve', Filter::sanitizeHelp($input));
+        $this->assertEquals('', Filter::sanitizeHelp(''));
+    }
+
+    public function testSanitizeHelpPreservesContentAfterUnmatchedClosingDiv()
+    {
+        $input = '<p>First</p></div><p>Second</p>';
+        $this->assertEquals('<p>First</p><p>Second</p>', Filter::sanitizeHelp($input));
+
+        $withScript = '<p>First</p></div><script>alert(1)</script><p onclick="x()">Second</p>';
+        $this->assertEquals('<p>First</p><p>Second</p>', Filter::sanitizeHelp($withScript));
+    }
 }
