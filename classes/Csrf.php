@@ -19,7 +19,7 @@ class Csrf
         $tokenId = null;
 
         if (empty($_SESSION[self::TOKEN_NAME])) {
-            $_SESSION[self::TOKEN_NAME] = bin2hex(openssl_random_pseudo_bytes(32));
+            $_SESSION[self::TOKEN_NAME] = bin2hex(random_bytes(32));
         }
         $tokenId = $_SESSION[self::TOKEN_NAME];
         return $tokenId;
@@ -40,7 +40,10 @@ class Csrf
     {
         $isValid = false;
         if (array_key_exists(self::TOKEN_NAME, $_POST) && array_key_exists(self::TOKEN_NAME, $_SESSION)) {
-            if (!empty($_SESSION[self::TOKEN_NAME]) && $_POST[self::TOKEN_NAME] === $_SESSION[self::TOKEN_NAME]) {
+            $sessionToken = $_SESSION[self::TOKEN_NAME];
+            $postToken = $_POST[self::TOKEN_NAME];
+            if (is_string($sessionToken) && $sessionToken !== ''
+                && is_string($postToken) && hash_equals($sessionToken, $postToken)) {
                 $isValid = true;
             }
         }

@@ -245,12 +245,7 @@ class ServerConfig implements \JsonSerializable
                 $ssh = new SSH2($this->serverAddress);
                 $ssh->login($username, $this->password);
             } elseif ($this->authMethod == self::AUTH_METHOD_SSH_KEY) {
-                $keyFile = $this->getSshKeyFile();
-                
-                if (empty($keyFile)) {
-                    $message = $this->createServerErrorMessageForUser('no SSH key file was specified');
-                    throw new \Exception($message);
-                }
+                $keyFile = self::validateSshKeyFilePath($this->getSshKeyFile(), true);
                 
                 #\REDCap::logEvent('REDCap-ETL run current user: '.get_current_user());
                             
@@ -281,6 +276,7 @@ class ServerConfig implements \JsonSerializable
             $propertiesJson = $etlConfig->getRedCapEtlJsonProperties();
             $configFileName = 'etl_config_'.$fileNameSuffix.'.json';
             $configFilePath = $this->configDir.'/'.$configFileName;
+            self::validateRemotePath($this->configDir, 'configuration directory');
 
             $scpResult = $scp->put($configFilePath, $propertiesJson);
             if (!$scpResult) {
@@ -291,7 +287,12 @@ class ServerConfig implements \JsonSerializable
             
             #$ssh->setTimeout(1);
 
-            $command = $this->etlCommandPrefix.' '.$this->etlCommand .' '.$configFilePath.' '.$this->etlCommandSuffix;
+            $command = self::buildSshCommand(
+                $this->etlCommandPrefix,
+                $this->etlCommand,
+                $configFilePath,
+                $this->etlCommandSuffix
+            );
 
             #\REDCap::logEvent('REDCap-ETL run command: '.$command);
 
@@ -320,10 +321,7 @@ class ServerConfig implements \JsonSerializable
                         
                 $username = $this->getUsername();
                 if ($this->getAuthMethod() == ServerConfig::AUTH_METHOD_SSH_KEY) {
-                    $keyFile = $this->getSshKeyFile();
-                    if (empty($keyFile)) {
-                        throw new \Exception('SSH key file cound not be found.');
-                    }
+                    $keyFile = self::validateSshKeyFilePath($this->getSshKeyFile(), true);
                                 
                     $keyPassword = $this->getSshKeyPassword();
                                     
@@ -365,6 +363,174 @@ class ServerConfig implements \JsonSerializable
     public function validate()
     {
         self::validateName($this->name);
+        if (!$this->isEmbeddedServer()) {
+            if (!empty($this->sshKeyFile)) {
+                self::validateSshKeyFilePath($this->sshKeyFile, false);
+            }
+            if (!empty($this->configDir)) {
+                self::validateRemotePath($this->configDir, 'configuration directory');
+            }
+            self::validateEtlCommandPrefix($this->etlCommandPrefix);
+            self::validateEtlCommandSuffix($this->etlCommandSuffix);
+            if (!empty($this->etlCommand)) {
+                self::validateAndEscapeEtlCommand($this->etlCommand);
+            }
+        }
+    }
+
+    /**
+     * Validates an SSH key file path against traversal, stream wrappers, and
+     * control characters. When $mustExist is true, resolves the path and
+     * verifies it is a readable regular file. If REDCAP_ETL_SSH_KEY_DIR is
+     * defined, enforces that the resolved file lies within that directory.
+     */
+    public static function validateSshKeyFilePath($keyFile, $mustExist = false)
+    {
+        if (!is_string($keyFile)) {
+            throw new \Exception('No SSH key file was specified.');
+        }
+        if (preg_match('/[\r\n\0]/', $keyFile) === 1) {
+            throw new \Exception('Invalid characters in SSH key file path.');
+        }
+        $keyFile = trim($keyFile);
+        if ($keyFile === '') {
+            throw new \Exception('No SSH key file was specified.');
+        }
+        if (strpos($keyFile, '://') !== false) {
+            throw new \Exception('Stream wrappers are not allowed in SSH key file path.');
+        }
+        $segments = preg_split('#[\\\\/]+#', $keyFile);
+        if (in_array('..', $segments, true)) {
+            throw new \Exception('Path traversal is not allowed in SSH key file path.');
+        }
+        if ($mustExist) {
+            $resolved = realpath($keyFile);
+            if ($resolved === false || !is_file($resolved) || !is_readable($resolved)) {
+                throw new \Exception('SSH key file could not be accessed.');
+            }
+            if (defined('REDCAP_ETL_SSH_KEY_DIR') && REDCAP_ETL_SSH_KEY_DIR !== '') {
+                $allowedDir = realpath(REDCAP_ETL_SSH_KEY_DIR);
+                if ($allowedDir === false || strpos($resolved, rtrim($allowedDir, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR) !== 0) {
+                    throw new \Exception('SSH key file is outside the allowed key directory.');
+                }
+            }
+            return $resolved;
+        }
+        return $keyFile;
+    }
+
+    /**
+     * Validates a remote path component has no control chars, metacharacters, or traversal.
+     */
+    public static function validateRemotePath($path, $label = 'path')
+    {
+        if (!is_string($path)) {
+            throw new \Exception("Invalid {$label}.");
+        }
+        if (preg_match('/[\r\n\0;|&`$><(){}\[\]*?!~#"\'\\\\]/', $path) === 1) {
+            throw new \Exception("Invalid characters in {$label}.");
+        }
+        $path = trim($path);
+        if ($path === '') {
+            throw new \Exception("Invalid {$label}.");
+        }
+        if (in_array('..', explode('/', $path), true)) {
+            throw new \Exception("Path traversal is not allowed in {$label}.");
+        }
+        return $path;
+    }
+
+    /**
+     * Validates the SSH ETL command prefix against an explicit allowlist.
+     */
+    public static function validateEtlCommandPrefix($prefix)
+    {
+        $rawPrefix = (string) $prefix;
+        if (preg_match('/[\r\n\0]/', $rawPrefix) === 1) {
+            throw new \Exception('Invalid characters in ETL command prefix.');
+        }
+        $prefix = trim($rawPrefix);
+        if ($prefix === '') {
+            return '';
+        }
+        if (!preg_match('#^(?:/[A-Za-z0-9._/-]+/)?(?:nohup|setsid)$#', $prefix)
+            || in_array('..', explode('/', $prefix), true)) {
+            throw new \Exception('ETL command prefix is not allowed.');
+        }
+        return escapeshellarg($prefix);
+    }
+
+    /**
+     * Validates the SSH ETL command suffix against an explicit allowlist.
+     */
+    public static function validateEtlCommandSuffix($suffix)
+    {
+        $rawSuffix = (string) $suffix;
+        if (preg_match('/[\r\n\0]/', $rawSuffix) === 1) {
+            throw new \Exception('Invalid characters in ETL command suffix.');
+        }
+        $suffix = trim($rawSuffix);
+        $normalized = preg_replace('/\s+/', ' ', $suffix);
+        $allowed = [
+            '' => '',
+            '> /dev/null 2>&1 &' => '> /dev/null 2>&1 &',
+            '>/dev/null 2>&1 &' => '> /dev/null 2>&1 &',
+            '2>&1' => '2>&1',
+            '&' => '&',
+        ];
+        if (!array_key_exists($normalized, $allowed)) {
+            throw new \Exception('ETL command suffix is not allowed.');
+        }
+        return $allowed[$normalized];
+    }
+
+    /**
+     * Validates ETL command components and escapes each argument for SSH execution.
+     */
+    public static function validateAndEscapeEtlCommand($etlCommand)
+    {
+        if (!is_string($etlCommand)) {
+            throw new \Exception('No ETL command specified.');
+        }
+        if (preg_match('/[\r\n\0;|&`$><(){}\[\]*?!~#"\'\\\\]/', $etlCommand) === 1) {
+            throw new \Exception('Invalid characters in ETL command.');
+        }
+        $etlCommand = trim($etlCommand);
+        if ($etlCommand === '') {
+            throw new \Exception('No ETL command specified.');
+        }
+        $tokens = preg_split('/\s+/', $etlCommand);
+        $escaped = [];
+        foreach ($tokens as $token) {
+            if ($token === '' || !preg_match('/^[A-Za-z0-9._\/:=@+-]+$/', $token)) {
+                throw new \Exception('Invalid token in ETL command.');
+            }
+            if (in_array('..', explode('/', $token), true)) {
+                throw new \Exception('Path traversal is not allowed in ETL command.');
+            }
+            $escaped[] = escapeshellarg($token);
+        }
+        return implode(' ', $escaped);
+    }
+
+    /**
+     * Builds a validated, shell-escaped remote SSH command string.
+     */
+    public static function buildSshCommand($prefix, $etlCommand, $configFilePath, $suffix)
+    {
+        self::validateRemotePath($configFilePath, 'configuration file path');
+        $parts = [];
+        $escapedPrefix = self::validateEtlCommandPrefix($prefix);
+        if ($escapedPrefix !== '') {
+            $parts[] = $escapedPrefix;
+        }
+        $parts[] = self::validateAndEscapeEtlCommand($etlCommand);
+        $parts[] = escapeshellarg($configFilePath);
+        $escapedSuffix = self::validateEtlCommandSuffix($suffix);
+        if ($escapedSuffix !== '') {
+            $parts[] = $escapedSuffix;
+        }
+        return implode(' ', $parts);
     }
     
     public static function validateName($name)

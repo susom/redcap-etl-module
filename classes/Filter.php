@@ -116,39 +116,120 @@ class Filter
     }
     
     /**
-     * Removes all tags except allowed tags, and removes all tag
-     * attributes except for the "href" attribute that have the
-     * form href="http..." for the "a" tag.
+     * Removes all tags except allowed tags, removes all attributes on allowed
+     * tags, and permits only valid http/https href attributes on "a" tags.
      */
     public static function sanitizeHelp($text)
     {
-        # Remove leading spacing from tags
-        $text = preg_replace('/<\s+/', '<', $text);
+        $text = (string) $text;
+        if ($text === '') {
+            return '';
+        }
 
-        # Remove trailing space from tags
-        $text = preg_replace('/\s+>/', '>', $text);
-                
-        # Close nested tag, for example, change <a <a> => <a> <a>
-        $text = preg_replace('/<\s*([a-zA-Z]+)([^<>]*<)/', '<${1}>${2}', $text);
+        $dom = new \DOMDocument();
+        $previousErrorState = libxml_use_internal_errors(true);
+        $wrapperId = '__etl_help_root__';
+        $dom->loadHTML(
+            '<?xml encoding="utf-8" ?><div id="' . $wrapperId . '">' . $text . '</div>',
+            LIBXML_HTML_NOIMPLIED | LIBXML_HTML_NODEFDTD
+        );
+        libxml_clear_errors();
+        libxml_use_internal_errors($previousErrorState);
 
-        # Remove all attributes of allowed tags, except for the "a" tag
-        foreach (self::$allowedHelpTags as $tag) {
-            if ($tag !== 'a') {
-                #$text = preg_replace('/<\s*'.$tag.'[^(>|\/>)]*/', '<'.$tag, $text);
+        $root = null;
+        foreach ($dom->childNodes as $child) {
+            if ($child->nodeType === XML_ELEMENT_NODE && $child->getAttribute('id') === $wrapperId) {
+                $root = $child;
+                break;
+            }
+        }
+        if ($root === null) {
+            return '';
+        }
+
+        self::sanitizeHelpNode($root, true);
+
+        $output = '';
+        foreach ($root->childNodes as $child) {
+            $output .= $dom->saveHTML($child);
+        }
+        return $output;
+    }
+
+    /**
+     * Recursively enforces the tag and attribute allowlist on a DOM subtree.
+     */
+    private static function sanitizeHelpNode(\DOMNode $node, $isRoot = false)
+    {
+        $dropWithChildren = ['script', 'style', 'iframe', 'object', 'embed', 'svg', 'math'];
+        $allowedTags = array_map('strtolower', self::$allowedHelpTags);
+
+        $children = [];
+        foreach ($node->childNodes as $child) {
+            $children[] = $child;
+        }
+        foreach ($children as $child) {
+            self::sanitizeHelpNode($child, false);
+        }
+
+        if ($isRoot) {
+            return;
+        }
+
+        if ($node->nodeType === XML_TEXT_NODE) {
+            return;
+        }
+
+        if ($node->nodeType !== XML_ELEMENT_NODE) {
+            if ($node->parentNode !== null) {
+                $node->parentNode->removeChild($node);
+            }
+            return;
+        }
+
+        $tag = strtolower($node->nodeName);
+        if (in_array($tag, $dropWithChildren, true)) {
+            if ($node->parentNode !== null) {
+                $node->parentNode->removeChild($node);
+            }
+            return;
+        }
+
+        if (!in_array($tag, $allowedTags, true)) {
+            $parent = $node->parentNode;
+            if ($parent !== null) {
+                while ($node->firstChild !== null) {
+                    $parent->insertBefore($node->firstChild, $node);
+                }
+                $parent->removeChild($node);
+            }
+            return;
+        }
+
+        $safeHref = null;
+        if ($tag === 'a' && $node->hasAttributes()) {
+            $href = trim($node->getAttribute('href'));
+            if ($href !== ''
+                && preg_match('#^https?://#i', $href) === 1
+                && preg_match('/[\x00-\x20\x7f]/', $href) !== 1
+                && filter_var($href, FILTER_VALIDATE_URL) !== false) {
+                $safeHref = $href;
             }
         }
 
-        # Remove a tag attributes that are not href with the form href="http..."
-        $text = preg_replace('/<\s*a\s+(href="(http[^"]*)"|([^>]*))\s*>/i', '<a href="$2">', $text);
+        if ($node->hasAttributes()) {
+            $attrNames = [];
+            foreach ($node->attributes as $attr) {
+                $attrNames[] = $attr->nodeName;
+            }
+            foreach ($attrNames as $attrName) {
+                $node->removeAttribute($attrName);
+            }
+        }
 
-        # terminate non-terminated a tags, e.g.: <a this is a test
-        $text = preg_replace('/<\s*a\s+([^>]*$)/i', '<a>$1', $text);
-
-        # Remove non-allowed tags
-        $allowedTagsString = '<'.implode('><', self::$allowedHelpTags).'>';
-        $text = strip_tags($text, $allowedTagsString);
-
-        return $text;
+        if ($tag === 'a' && $safeHref !== null) {
+            $node->setAttribute('href', $safeHref);
+        }
     }
     
     public static function getAllowedHelpTagsString()
